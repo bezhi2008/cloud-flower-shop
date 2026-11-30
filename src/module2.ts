@@ -1227,8 +1227,8 @@ export function runModule2Tests(): string[] {
     testAssert(result.success, "播种失败");
 
     testAssert(
-      resources.seedBag.daisy_seed === 0,
-      "播种后种子应减少1",
+      (resources.seedBag.daisy_seed ?? 0) === 0,
+      "播种后种子应减少至0",
     );
 
     testAssert(
