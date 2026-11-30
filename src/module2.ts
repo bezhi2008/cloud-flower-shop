@@ -185,20 +185,29 @@ export const PLANTING_CONFIG = {
     rainy: 0.25,
     drought: 0.15,
   },
-
-  quality: {
-    normal: 70,
-    fine: 25,
-    rare: 5,
-
-    wateredNormal: 55,
-    wateredFine: 35,
-    wateredRare: 10,
-
-    maxFine: 50,
-    maxRare: 20,
-  },
 } as const;
+
+interface QualityConfig {
+  normal: number;
+  fine: number;
+  rare: number;
+  wateredNormal: number;
+  wateredFine: number;
+  wateredRare: number;
+  maxFine: number;
+  maxRare: number;
+}
+
+const QUALITY_CONFIG: QualityConfig = {
+  normal: 70,
+  fine: 25,
+  rare: 5,
+  wateredNormal: 55,
+  wateredFine: 35,
+  wateredRare: 10,
+  maxFine: 50,
+  maxRare: 20,
+};
 
 // 声望等级门槛，和模块1保持一致。
 const RANK_THRESHOLDS = [
@@ -831,7 +840,7 @@ function getQualityProbabilities(
   fine: number;
   rare: number;
 } {
-  const base = PLANTING_CONFIG.quality;
+  const base = QUALITY_CONFIG;
 
   let fine = watered
     ? base.wateredFine
