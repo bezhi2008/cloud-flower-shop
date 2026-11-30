@@ -63,6 +63,10 @@ export interface PlantingPlot {
 export interface PlantingState {
   plots: PlantingPlot[];
   randomState: number;
+
+  // 轮换花种每日购买记录
+  seasonalPurchaseDay: string;
+  seasonalSeedPurchases: Record<string, number>;
 }
 
 export interface PlantingModifiers {
@@ -290,6 +294,8 @@ export function createPlantingState(
   return {
     plots,
     randomState: randomSeed >>> 0,
+    seasonalPurchaseDay: "",
+    seasonalSeedPurchases: {},
   };
 }
 
@@ -501,6 +507,7 @@ export function getWeatherForDay(
 // ============================================================
 
 export function buySeed(
+  state: PlantingState,
   resources: GameResources,
   flowerId: string,
   quantity: number,
@@ -523,34 +530,49 @@ export function buySeed(
     };
   }
 
-  // 声望等级检查。
   if (
     resources.wallet.reputation <
     RANK_THRESHOLDS[flower.requiredRank]
   ) {
     return {
       success: false,
-      reason: "声望等级不足，尚未解锁该花种",
+      reason: "声望等级不足",
     };
   }
 
-  // 轮换花种只在指定季节开放购买。
+  const dayKey = getLocalDayKey(
+    timestamp,
+    timezoneOffsetMinutes,
+  );
+
+  // 日期变化时重置每日购买记录。
+  if (state.seasonalPurchaseDay !== dayKey) {
+    state.seasonalPurchaseDay = dayKey;
+    state.seasonalSeedPurchases = {};
+  }
+
   if (flower.seasonal) {
-    const currentSeason = getCurrentSeason(
+    const season = getCurrentSeason(
       timestamp,
       timezoneOffsetMinutes,
     ).season;
 
-    if (currentSeason !== flower.availableSeason) {
+    if (season !== flower.availableSeason) {
       return {
         success: false,
         reason: "该轮换花种当前不在开放季节",
       };
     }
 
-    // 策划案：轮换花种每日限购20。
-    // 每日购买计数由存档中的每日任务/商店模块维护。
-    // 本函数暂不自行维护每日计数。
+    const purchased =
+      state.seasonalSeedPurchases[flower.seedId] ?? 0;
+
+    if (purchased + quantity > 20) {
+      return {
+        success: false,
+        reason: `该花种今日最多购买20颗，已购买${purchased}颗`,
+      };
+    }
   }
 
   const totalCost = flower.seedPrice * quantity;
@@ -570,6 +592,12 @@ export function buySeed(
   }
 
   addSeed(resources, flower.seedId, quantity);
+
+  if (flower.seasonal) {
+    state.seasonalSeedPurchases[flower.seedId] =
+      (state.seasonalSeedPurchases[flower.seedId] ?? 0)
+      + quantity;
+  }
 
   return {
     success: true,
@@ -1173,6 +1201,7 @@ export function runModule2Tests(): string[] {
     };
 
     const result = buySeed(
+      state,
       resources,
       "daisy",
       2,
@@ -1497,6 +1526,8 @@ export function runModule2Tests(): string[] {
 
   // 测试12：花种声望限制。
   {
+    const state = createPlantingState();
+
     const resources = {
       wallet: {
         coins: 1000,
@@ -1512,6 +1543,7 @@ export function runModule2Tests(): string[] {
     };
 
     const result = buySeed(
+      state,
       resources,
       "rose",
       1,
