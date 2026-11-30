@@ -1,0 +1,935 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#f8eee7">
+<title>云间花铺</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{
+ width:100%;height:100%;overflow:hidden;
+ background:#f8eee7;
+ font-family:"PingFang SC","Microsoft YaHei",sans-serif;
+ touch-action:manipulation;
+ user-select:none;
+}
+canvas{display:block;width:100%;height:100%}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<script>
+/* ==========================================
+   云间花铺 v0.1
+   Canvas 2D 可玩基础框架
+   ========================================== */
+
+const canvas=document.getElementById("game");
+const ctx=canvas.getContext("2d");
+
+let W=0,H=0,S=1;
+let buttons=[];
+let currentTab="home";
+let lastTime=Date.now();
+
+const SAVE_KEY="cloud_flower_shop_v1";
+
+/* ---------- 游戏配置 ---------- */
+
+const CONFIG={
+  warehouseCapacity:60,
+  initialCoins:60,
+  initialDew:0,
+  initialReputation:0,
+
+  flowers:{
+    daisy:{
+      name:"雏菊",
+      seedPrice:6,
+      growTime:120000,
+      minYield:1,
+      maxYield:2,
+      price:5,
+      color:"#f5d76e"
+    },
+    rose:{
+      name:"玫瑰",
+      seedPrice:25,
+      growTime:600000,
+      minYield:2,
+      maxYield:3,
+      price:12,
+      color:"#ed899b"
+    }
+  },
+
+  recipes:{
+    simple:{
+      name:"简束",
+      materials:{daisy:3},
+      paper:1,
+      time:10000,
+      price:25,
+      reputation:1
+    }
+  }
+};
+
+/* ---------- 初始存档 ---------- */
+
+function newGame(){
+ return {
+   version:1,
+   coins:60,
+   dew:0,
+   reputation:0,
+
+   seeds:{daisy:6,rose:0},
+   flowers:{daisy:6,rose:0},
+   paper:4,
+   bouquets:0,
+
+   plots:[
+     {flower:null,plantedAt:0,finishAt:0,watered:false},
+     {flower:null,plantedAt:0,finishAt:0,watered:false}
+   ],
+
+   workshopLevel:1,
+   warehouseLevel:1,
+   warehouseCapacity:60,
+
+   ordersCompleted:0,
+   orders:[
+     {name:"简单订单",amount:1,reward:35,rep:5,done:false}
+   ],
+
+   tutorialStep:0,
+   lastSave:Date.now(),
+   totalHarvest:0,
+   totalBouquets:0
+ };
+}
+
+let game=loadGame();
+
+/* ---------- 存档 ---------- */
+
+function loadGame(){
+ try{
+   const raw=localStorage.getItem(SAVE_KEY);
+   if(!raw)return newGame();
+
+   const data=JSON.parse(raw);
+   if(data.version!==1)return newGame();
+
+   return data;
+ }catch(e){
+   return newGame();
+ }
+}
+
+function saveGame(){
+ game.lastSave=Date.now();
+ localStorage.setItem(SAVE_KEY,JSON.stringify(game));
+}
+
+function resetGame(){
+ if(confirm("确定要重新开始吗？当前存档将被清除。")){
+   game=newGame();
+   saveGame();
+ }
+}
+
+/* ---------- 设备适配 ---------- */
+
+function resize(){
+ const dpr=Math.min(window.devicePixelRatio||1,2);
+ W=window.innerWidth;
+ H=window.innerHeight;
+ S=Math.min(W/390,H/720);
+
+ canvas.width=W*dpr;
+ canvas.height=H*dpr;
+ ctx.setTransform(dpr,0,0,dpr,0,0);
+}
+
+window.addEventListener("resize",resize);
+resize();
+
+/* ---------- 绘图工具 ---------- */
+
+function roundRect(x,y,w,h,r,color,stroke=null){
+ ctx.beginPath();
+ ctx.roundRect(x,y,w,h,r);
+ ctx.fillStyle=color;
+ ctx.fill();
+ if(stroke){
+   ctx.strokeStyle=stroke;
+   ctx.lineWidth=1;
+   ctx.stroke();
+ }
+}
+
+function text(str,x,y,size=14,color="#59483e",align="left",weight="normal"){
+ ctx.font=`${weight} ${size}px "PingFang SC",sans-serif`;
+ ctx.fillStyle=color;
+ ctx.textAlign=align;
+ ctx.textBaseline="middle";
+ ctx.fillText(str,x,y);
+}
+
+function line(x1,y1,x2,y2,color="#ead9ca"){
+ ctx.beginPath();
+ ctx.moveTo(x1,y1);
+ ctx.lineTo(x2,y2);
+ ctx.strokeStyle=color;
+ ctx.lineWidth=1;
+ ctx.stroke();
+}
+
+function circle(x,y,r,color){
+ ctx.beginPath();
+ ctx.arc(x,y,r,0,Math.PI*2);
+ ctx.fillStyle=color;
+ ctx.fill();
+}
+
+/* ---------- 按钮系统 ---------- */
+
+function addButton(x,y,w,h,label,callback,style="normal"){
+ buttons.push({x,y,w,h,label,callback,style});
+}
+
+function drawButton(b){
+ let bg="#b77f68";
+ let fg="#ffffff";
+
+ if(b.style==="light"){
+   bg="#f5e4d8";
+   fg="#795b4c";
+ }
+ if(b.style==="green"){
+   bg="#7d9b79";
+ }
+ if(b.style==="disabled"){
+   bg="#d8d0c8";
+ }
+
+ roundRect(b.x,b.y,b.w,b.h,12,bg);
+ text(b.label,b.x+b.w/2,b.y+b.h/2,13,fg,"center","bold");
+}
+
+canvas.addEventListener("pointerdown",e=>{
+ const rect=canvas.getBoundingClientRect();
+ const x=e.clientX-rect.left;
+ const y=e.clientY-rect.top;
+
+ for(let i=buttons.length-1;i>=0;i--){
+   const b=buttons[i];
+   if(x>=b.x&&x<=b.x+b.w&&y>=b.y&&y<=b.y+b.h){
+     b.callback();
+     saveGame();
+     render();
+     return;
+   }
+ }
+});
+
+/* ---------- 仓库系统 ---------- */
+
+function warehouseUsed(){
+ let total=game.paper+game.bouquets;
+
+ Object.values(game.flowers).forEach(v=>total+=v);
+
+ return total;
+}
+
+function warehouseFree(){
+ return Math.max(0,game.warehouseCapacity-warehouseUsed());
+}
+
+function addFlower(type,amount){
+ const space=warehouseFree();
+ const actual=Math.min(space,amount);
+
+ game.flowers[type]+=actual;
+
+ if(actual<amount){
+   notify("仓库已满，部分花材未能收获");
+ }
+
+ return actual;
+}
+
+/* ---------- 种植系统 ---------- */
+
+function plant(plotIndex,type){
+ const plot=game.plots[plotIndex];
+
+ if(plot.flower){
+   notify("这块地已经种植了花");
+   return;
+ }
+
+ if(game.seeds[type]<=0){
+   notify("种子不足，请先购买");
+   return;
+ }
+
+ game.seeds[type]--;
+
+ const config=CONFIG.flowers[type];
+
+ plot.flower=type;
+ plot.plantedAt=Date.now();
+ plot.finishAt=Date.now()+config.growTime;
+ plot.watered=false;
+
+ notify("播种成功！");
+}
+
+function water(plotIndex){
+ const plot=game.plots[plotIndex];
+
+ if(!plot.flower)return;
+ if(plot.watered)return;
+
+ const now=Date.now();
+ const remaining=Math.max(0,plot.finishAt-now);
+
+ plot.finishAt=now+remaining*0.8;
+ plot.watered=true;
+
+ notify("浇水成功，生长速度提升！");
+}
+
+function harvest(plotIndex){
+ const plot=game.plots[plotIndex];
+
+ if(!plot.flower)return;
+
+ if(Date.now()<plot.finishAt){
+   notify("花朵还没有成熟");
+   return;
+ }
+
+ const config=CONFIG.flowers[plot.flower];
+
+ const amount=Math.floor(
+   Math.random()*(config.maxYield-config.minYield+1)
+ )+config.minYield;
+
+ const actual=addFlower(plot.flower,amount);
+
+ if(actual>0){
+   game.totalHarvest+=actual;
+   notify(`收获了 ${actual} 份${config.name}！`);
+ }
+
+ if(actual===0)return;
+
+ plot.flower=null;
+ plot.plantedAt=0;
+ plot.finishAt=0;
+ plot.watered=false;
+}
+
+/* ---------- 合成系统 ---------- */
+
+function canMakeSimple(){
+ return game.flowers.daisy>=3&&game.paper>=1;
+}
+
+function makeSimple(){
+ if(!canMakeSimple()){
+   notify("材料不足：需要雏菊×3、包装纸×1");
+   return;
+ }
+
+ game.flowers.daisy-=3;
+ game.paper-=1;
+
+ const duration=CONFIG.recipes.simple.time;
+ const finishAt=Date.now()+duration;
+
+ // 基础版：记录制作完成时间
+ if(!game.production){
+   game.production=[];
+ }
+
+ game.production.push({
+   type:"simple",
+   finishAt
+ });
+
+ notify("开始制作简束！");
+}
+
+function updateProduction(){
+ if(!game.production)return;
+
+ const now=Date.now();
+
+ for(let i=game.production.length-1;i>=0;i--){
+   const item=game.production[i];
+
+   if(now>=item.finishAt){
+     if(warehouseFree()>0){
+       game.bouquets++;
+       game.totalBouquets++;
+       game.production.splice(i,1);
+       notify("一束简束制作完成！");
+     }
+   }
+ }
+}
+
+/* ---------- 销售系统 ---------- */
+
+function sellBouquet(){
+ if(game.bouquets<=0){
+   notify("目前没有可出售的花束");
+   return;
+ }
+
+ game.bouquets--;
+ game.coins+=CONFIG.recipes.simple.price;
+
+ notify("花束售出，获得25金币！");
+}
+
+/* ---------- 订单系统 ---------- */
+
+function fulfillOrder(){
+ const order=game.orders.find(o=>!o.done);
+
+ if(!order){
+   notify("目前没有待完成订单");
+   return;
+ }
+
+ if(game.bouquets<order.amount){
+   notify("花束数量不足");
+   return;
+ }
+
+ game.bouquets-=order.amount;
+ game.coins+=order.reward;
+ game.reputation+=order.rep;
+ game.ordersCompleted++;
+
+ order.done=true;
+
+ notify(`订单完成！获得${order.reward}金币和${order.rep}声望`);
+
+ if(game.ordersCompleted%3===0){
+   game.dew++;
+   notify("完成3个订单，额外获得1花露！");
+ }
+
+ // 简易订单轮换
+ game.orders.push({
+   name:"简单订单",
+   amount:1,
+   reward:35,
+   rep:5,
+   done:false
+ });
+
+}
+
+/* ---------- 商店系统 ---------- */
+
+function buySeed(type){
+ const config=CONFIG.flowers[type];
+
+ if(game.coins<config.seedPrice){
+   notify("金币不足");
+   return;
+ }
+
+ game.coins-=config.seedPrice;
+ game.seeds[type]++;
+
+ notify(`购买${config.name}种子成功`);
+}
+
+function buyPaper(){
+ if(game.coins<5){
+   notify("金币不足");
+   return;
+ }
+
+ game.coins-=5;
+ game.paper++;
+
+ notify("购买包装纸成功");
+}
+
+/* ---------- 设施系统 ---------- */
+
+function upgradeWorkshop(){
+ if(game.workshopLevel>=5){
+   notify("工作台已经达到最高等级");
+   return;
+ }
+
+ const cost=Math.floor(
+   120*Math.pow(1.6,game.workshopLevel-1)
+ );
+
+ if(game.coins<cost){
+   notify("金币不足");
+   return;
+ }
+
+ game.coins-=cost;
+ game.workshopLevel++;
+
+ notify("工作台升级成功！");
+}
+
+function upgradeWarehouse(){
+ if(game.warehouseLevel>=9){
+   notify("仓库已经达到最高等级");
+   return;
+ }
+
+ const cost=Math.floor(
+   60*Math.pow(1.6,game.warehouseLevel-1)
+ );
+
+ if(game.coins<cost){
+   notify("金币不足");
+   return;
+ }
+
+ game.coins-=cost;
+ game.warehouseLevel++;
+ game.warehouseCapacity+=30;
+
+ notify("仓库扩容成功！");
+}
+
+/* ---------- 声望系统 ---------- */
+
+function getRank(){
+ if(game.reputation>=5000)return "花道宗师";
+ if(game.reputation>=2000)return "名匠";
+ if(game.reputation>=800)return "掌柜";
+ if(game.reputation>=200)return "花艺师";
+ return "花店学徒";
+}
+
+/* ---------- 离线与时间系统 ---------- */
+
+function offlineSettlement(){
+ const now=Date.now();
+ const previous=game.lastSave||now;
+
+ if(now<previous){
+   game.lastSave=now;
+   return;
+ }
+
+ const elapsed=Math.min(now-previous,8*60*60*1000);
+
+ // 离线成熟的花朵保留在地块
+ // 工作台制作时间继续推进
+ updateProduction();
+
+ game.lastSave=now;
+}
+
+offlineSettlement();
+
+/* ---------- 提示系统 ---------- */
+
+let message="";
+let messageUntil=0;
+
+function notify(msg){
+ message=msg;
+ messageUntil=Date.now()+2200;
+}
+
+/* ---------- 场景绘制 ---------- */
+
+function drawBackground(){
+ const gradient=ctx.createLinearGradient(0,0,0,H);
+ gradient.addColorStop(0,"#f8eee7");
+ gradient.addColorStop(1,"#eee0d4");
+
+ ctx.fillStyle=gradient;
+ ctx.fillRect(0,0,W,H);
+}
+
+function drawHeader(){
+ roundRect(12,10,W-24,70,18,"#fffaf5");
+
+ text("云间花铺",25,33,21,"#805c4b","left","bold");
+ text("一花一世界，一店一清欢",25,59,10,"#b49a89");
+
+ text("🪙 "+game.coins,W-25,28,14,"#a47c45","right","bold");
+ text("💧 "+game.dew,W-25,53,13,"#729c9a","right","bold");
+
+ text(
+   `${getRank()} · 声望 ${game.reputation}`,
+   W/2,98,12,"#927767","center"
+ );
+}
+
+function drawHome(){
+ const top=116;
+
+ roundRect(12,top,W-24,145,18,"#fffaf5");
+
+ text("🌸 我的花园",26,top+22,16,"#795b4e","left","bold");
+ text("轻轻照料，让花朵慢慢生长",26,top+47,11,"#ae9483");
+
+ const gap=12;
+ const plotW=(W-48-gap)/2;
+
+ game.plots.forEach((plot,i)=>{
+   const x=24+i*(plotW+gap);
+   const y=top+65;
+
+   roundRect(x,y,plotW,67,12,"#f2e7db");
+
+   if(!plot.flower){
+     text("＋",x+plotW/2,y+24,25,"#b8a18d","center");
+     text("空闲花田",x+plotW/2,y+50,11,"#967d6d","center");
+   }else{
+     const cfg=CONFIG.flowers[plot.flower];
+     const ready=Date.now()>=plot.finishAt;
+
+     text(cfg.name==="雏菊"?"🌼":"🌹",x+plotW/2,y+20,24,"#8b6a55","center");
+
+     text(
+       ready?"已成熟":formatTime(plot.finishAt-Date.now()),
+       x+plotW/2,y+46,11,
+       ready?"#638e65":"#967d6d","center"
+     );
+   }
+ });
+
+ // 花田操作
+ const actionY=top+151;
+
+ game.plots.forEach((plot,i)=>{
+   const x=24+i*(plotW+gap);
+
+   if(!plot.flower){
+     addButton(x,actionY,plotW,34,"种植雏菊",()=>plant(i,"daisy"),"green");
+   }else{
+     const ready=Date.now()>=plot.finishAt;
+
+     if(ready){
+       addButton(x,actionY,plotW,34,"收获",()=>harvest(i),"green");
+     }else{
+       addButton(x,actionY,plotW/2-3,34,"浇水",()=>water(i),"light");
+       addButton(x+plotW/2+3,actionY,plotW/2-3,34,"查看",()=>notify("花朵正在生长"),"light");
+     }
+   }
+ });
+
+ const sectionY=top+203;
+
+ roundRect(12,sectionY,W-24,103,18,"#fffaf5");
+
+ text("📦 仓库",25,sectionY+22,15,"#795b4e","left","bold");
+
+ text(
+   `${warehouseUsed()} / ${game.warehouseCapacity}`,
+   W-25,sectionY+22,12,"#9a7d6b","right"
+ );
+
+ roundRect(25,sectionY+39,W-50,9,5,"#eadfd5");
+
+ const percent=Math.min(1,warehouseUsed()/game.warehouseCapacity);
+ roundRect(25,sectionY+39,(W-50)*percent,9,5,"#9db18b");
+
+ text(
+   `🌼 雏菊 ${game.flowers.daisy}    🌹 玫瑰 ${game.flowers.rose}    🎀 包装纸 ${game.paper}`,
+   25,sectionY+72,11,"#927b6b"
+ );
+
+ text(
+   `🎁 花束 ${game.bouquets}    🌱 雏菊种子 ${game.seeds.daisy}`,
+   25,sectionY+90,11,"#927b6b"
+ );
+}
+
+function drawWorkshop(){
+ const y=125;
+
+ roundRect(12,y,W-24,185,18,"#fffaf5");
+
+ text("🎀 花艺工作台",26,y+27,18,"#795b4e","left","bold");
+ text(`工作台等级 Lv.${game.workshopLevel}`,26,y+55,12,"#a68c7d");
+
+ text("简束",26,y+95,16,"#8d6856","left","bold");
+ text("雏菊 ×3 + 包装纸 ×1",26,y+122,12,"#927b6b");
+ text("制作时间：10秒",26,y+145,11,"#a99182");
+
+ addButton(W-140,y+83,112,38,"制作简束",makeSimple,"green");
+
+ let jobs=game.production||[];
+
+ text(`制作队列：${jobs.length}/${game.workshopLevel===1?2:game.workshopLevel}`,26,y+169,11,"#9a8171");
+
+ jobs.forEach((job,i)=>{
+   text(`制作中 ${formatTime(job.finishAt-Date.now())}`,26,y+210+i*23,11,"#927b6b");
+ });
+}
+
+function drawOrders(){
+ const y=125;
+
+ roundRect(12,y,W-24,240,18,"#fffaf5");
+
+ text("📜 订单公告板",26,y+27,18,"#795b4e","left","bold");
+
+ text("完成订单可以获得金币与声望",26,y+53,11,"#a68c7d");
+
+ const order=game.orders.find(o=>!o.done);
+
+ if(order){
+   roundRect(24,y+75,W-48,115,14,"#f4e9df");
+
+   text(order.name,39,y+100,15,"#795b4e","left","bold");
+   text(`需求：简束 ×${order.amount}`,39,y+130,12,"#8e7768");
+   text(`奖励：金币 ${order.reward} / 声望 ${order.rep}`,39,y+155,12,"#8e7768");
+
+   addButton(39,y+205,W-78,38,"交付订单",fulfillOrder,"green");
+ }else{
+   text("暂时没有订单",W/2,y+130,14,"#a68c7d","center");
+ }
+}
+
+function drawShop(){
+ const y=125;
+
+ roundRect(12,y,W-24,260,18,"#fffaf5");
+
+ text("🛍 花材杂货铺",26,y+27,18,"#795b4e","left","bold");
+
+ text("种子与包装材料",26,y+52,11,"#a68c7d");
+
+ text("🌼 雏菊种子",28,y+93,14,"#795b4e");
+ text("6金币",W-30,y+93,12,"#aa8455","right");
+ addButton(W-125,y+110,96,32,"购买",()=>buySeed("daisy"),"green");
+
+ text("🌹 玫瑰种子",28,y+158,14,"#795b4e");
+ text("25金币",W-30,y+158,12,"#aa8455","right");
+ addButton(W-125,y+175,96,32,"购买",()=>buySeed("rose"),"green");
+
+ text("🎀 包装纸",28,y+225,14,"#795b4e");
+ text("5金币",W-30,y+225,12,"#aa8455","right");
+ addButton(W-125,y+242,96,32,"购买",buyPaper,"green");
+}
+
+function drawCollection(){
+ const y=125;
+
+ roundRect(12,y,W-24,240,18,"#fffaf5");
+
+ text("🌷 花店图鉴",26,y+27,18,"#795b4e","left","bold");
+
+ text("已收获花材",26,y+72,13,"#927b6b");
+ text(`${game.totalHarvest} 份`,W-28,y+72,14,"#a47c55","right","bold");
+
+ line(25,y+95,W-25,y+95);
+
+ text("已制作花束",26,y+121,13,"#927b6b");
+ text(`${game.totalBouquets} 束`,W-28,y+121,14,"#a47c55","right","bold");
+
+ line(25,y+144,W-25,y+144);
+
+ text("完成订单",26,y+169,13,"#927b6b");
+ text(`${game.ordersCompleted} 单`,W-28,y+169,14,"#a47c55","right","bold");
+
+ line(25,y+192,W-25,y+192);
+
+ text("当前花店等级",26,y+218,13,"#927b6b");
+ text(getRank(),W-28,y+218,14,"#a47c55","right","bold");
+}
+
+function drawFacilities(){
+ const y=125;
+
+ roundRect(12,y,W-24,270,18,"#fffaf5");
+
+ text("🏡 店铺设施",26,y+27,18,"#795b4e","left","bold");
+
+ text(`工作台 Lv.${game.workshopLevel}`,26,y+78,14,"#795b4e");
+ const cost1=Math.floor(120*Math.pow(1.6,game.workshopLevel-1));
+
+ text(`升级费用：${cost1} 金币`,26,y+101,11,"#a68c7d");
+
+ addButton(W-135,y+65,105,34,"升级",upgradeWorkshop,"green");
+
+ line(25,y+123,W-25,y+123);
+
+ text(`仓库 Lv.${game.warehouseLevel}`,26,y+155,14,"#795b4e");
+ const cost2=Math.floor(60*Math.pow(1.6,game.warehouseLevel-1));
+
+ text(`升级费用：${cost2} 金币`,26,y+178,11,"#a68c7d");
+
+ addButton(W-135,y+143,105,34,"扩容",upgradeWarehouse,"green");
+
+ text(`仓库容量：${game.warehouseCapacity}`,26,y+224,12,"#927b6b");
+ text("每次升级增加30格",26,y+246,11,"#a68c7d");
+}
+
+function drawSettings(){
+ const y=125;
+
+ roundRect(12,y,W-24,210,18,"#fffaf5");
+
+ text("⚙ 游戏设置",26,y+27,18,"#795b4e","left","bold");
+
+ text("当前版本：云间花铺 v0.1",26,y+75,12,"#927b6b");
+
+ addButton(25,y+105,W-50,38,"手动保存游戏",()=>{
+   saveGame();
+   notify("存档成功！");
+ },"green");
+
+ addButton(25,y+155,W-50,38,"重新开始",resetGame,"light");
+}
+
+/* ---------- 底部导航 ---------- */
+
+const tabs=[
+ ["home","花园","🌼"],
+ ["workshop","合成","🎀"],
+ ["orders","订单","📜"],
+ ["shop","商店","🛍"],
+ ["collection","图鉴","📖"]
+];
+
+function drawNavigation(){
+ const navH=65;
+ const y=H-navH-10;
+
+ roundRect(10,y,W-20,navH,17,"#fffaf5");
+
+ const itemW=(W-20)/tabs.length;
+
+ tabs.forEach((tab,i)=>{
+   const x=10+i*itemW;
+   const selected=currentTab===tab[0];
+
+   if(selected){
+     roundRect(x+4,y+5,itemW-8,navH-10,12,"#f2e4d8");
+   }
+
+   text(tab[2],x+itemW/2,y+22,19,selected?"#ad765e":"#b6a293","center");
+   text(tab[1],x+itemW/2,y+46,10,selected?"#805b49":"#a99585","center");
+
+   addButton(x,y,itemW,navH,"",()=>{
+     currentTab=tab[0];
+   },"disabled");
+ });
+}
+
+/* ---------- 时间格式 ---------- */
+
+function formatTime(ms){
+ ms=Math.max(0,ms);
+
+ const seconds=Math.ceil(ms/1000);
+ const minutes=Math.floor(seconds/60);
+ const remaining=seconds%60;
+
+ if(minutes>0){
+   return `${minutes}分${remaining}秒`;
+ }
+
+ return `${remaining}秒`;
+}
+
+/* ---------- 主渲染 ---------- */
+
+function render(){
+ buttons=[];
+
+ drawBackground();
+ drawHeader();
+
+ switch(currentTab){
+   case "home":drawHome();break;
+   case "workshop":drawWorkshop();break;
+   case "orders":drawOrders();break;
+   case "shop":drawShop();break;
+   case "collection":drawCollection();break;
+   case "facilities":drawFacilities();break;
+   case "settings":drawSettings();break;
+ }
+
+ // 设施快捷入口
+ if(currentTab==="home"){
+   addButton(W-105,110,90,28,"设施管理",()=>{
+     currentTab="facilities";
+   },"light");
+ }
+
+ // 设置入口
+ if(currentTab==="home"){
+   addButton(15,H-102,65,25,"⚙ 设置",()=>{
+     currentTab="settings";
+   },"light");
+ }
+
+ drawNavigation();
+
+ // 所有按钮最后绘制
+ buttons.forEach(drawButton);
+
+ if(message&&Date.now()<messageUntil){
+   roundRect(20,H-145,W-40,42,12,"#73594c");
+   text(message,W/2,H-124,12,"#ffffff","center");
+ }
+}
+
+/* ---------- 游戏循环 ---------- */
+
+function loop(){
+ const now=Date.now();
+
+ if(now-lastTime>=1000){
+   lastTime=now;
+   updateProduction();
+ }
+
+ render();
+ requestAnimationFrame(loop);
+}
+
+/* ---------- 自动保存 ---------- */
+
+setInterval(()=>{
+ saveGame();
+},10000);
+
+window.addEventListener("beforeunload",saveGame);
+
+document.addEventListener("visibilitychange",()=>{
+ if(document.hidden){
+   saveGame();
+ }else{
+   offlineSettlement();
+ }
+});
+
+/* ---------- 启动 ---------- */
+
+loop();
+
+</script>
+</body>
+</html>
