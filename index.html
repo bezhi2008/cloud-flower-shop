@@ -167,15 +167,12 @@ button{font:inherit;cursor:pointer}
 .plot-ready{background:#ffe38b;color:#754522}
 .plot.locked .plot-art{font-size:26px}
 .plot.locked .plot-name{font-size:11px}
-
-/* 修复：工作台卡片允许随副标题换行自动增高 */
 .work-card{
   position:absolute;left:30%;right:35%;top:67%;min-height:55px;height:auto;
   border:3px solid #b47b46;border-radius:16px;
   background:linear-gradient(110deg,#fff3d9,#f4d5a4);
   box-shadow:var(--shadow);z-index:7;
-  display:flex;align-items:center;padding:5px 8px;gap:6px;
-  overflow:visible;
+  display:flex;align-items:center;padding:5px 8px;gap:6px;overflow:visible;
 }
 .work-icon{font-size:27px;flex:0 0 auto}
 .work-copy{flex:1;min-width:0;overflow:visible}
@@ -287,6 +284,7 @@ button{font:inherit;cursor:pointer}
   font-size:13px;font-weight:800;white-space:nowrap;
   box-shadow:0 4px 12px #33251d66;
   opacity:0;pointer-events:none;transition:opacity .2s;
+  max-width:calc(100% - 28px);white-space:normal;text-align:center;line-height:1.4;
 }
 .toast.show{opacity:1}
 .hidden{display:none!important}
@@ -555,10 +553,10 @@ const RECIPES={
 
 function freshGame(){
  return {
-  version:3,coins:60,dew:1,reputation:0,day:1,
+  version:4,coins:60,dew:1,reputation:0,day:1,
   seeds:{daisy:6,rose:0,tulip:0},
   flowers:{daisy:6,rose:0,tulip:0},
-  paper:4,bouquets:0,
+  paper:4,bouquetInventory:{simple:0,rose:0},
   plots:Array.from({length:6},(_,i)=>({flower:null,plantedAt:0,finishAt:0,watered:false,locked:i>=4})),
   production:[],workshopLevel:1,warehouseLevel:1,warehouseCapacity:60,
   ordersCompleted:0,totalHarvest:0,totalBouquets:0,
@@ -570,22 +568,25 @@ function load(){
  try{
   const d=JSON.parse(localStorage.getItem(SAVE_KEY));
   const base=freshGame();
-
-  // 当前版本存档：正常读取，不重复发放新手花露。
-  if(d&&d.version===3){
-   return {...base,...d,seeds:{...base.seeds,...d.seeds},flowers:{...base.flowers,...d.flowers}};
-  }
-
-  // 旧版 v2 存档迁移：至少补发 1 滴新手花露，已有花露则完整保留。
-  if(d&&d.version===2){
-   return {
-    ...base,
-    ...d,
-    version:3,
-    dew:Math.max(1,Number(d.dew)||0),
+  if(d&&(d.version===4||d.version===3)){
+   const migrated={...base,...d,
+    version:4,
     seeds:{...base.seeds,...d.seeds},
-    flowers:{...base.flowers,...d.flowers}
+    flowers:{...base.flowers,...d.flowers},
+    bouquetInventory:{...base.bouquetInventory,...(d.bouquetInventory||{})}
    };
+   // v3及更早版本只有花束总数，无法还原真实种类；保守归入清新简束，避免冒充玫瑰花束。
+   if(!d.bouquetInventory) migrated.bouquetInventory.simple=Math.max(0,Number(d.bouquets)||0);
+   delete migrated.bouquets;
+   return migrated;
+  }
+  if(d&&d.version===2){
+   const migrated={...base,...d,version:4,dew:Math.max(1,Number(d.dew)||0),
+    seeds:{...base.seeds,...d.seeds},flowers:{...base.flowers,...d.flowers},
+    bouquetInventory:{simple:Math.max(0,Number(d.bouquets)||0),rose:0}
+   };
+   delete migrated.bouquets;
+   return migrated;
   }
  }catch(e){}
  return freshGame();
@@ -602,8 +603,14 @@ function notify(msg){
  clearTimeout(toastTimer);
  toastTimer=setTimeout(()=>el.classList.remove("show"),2200);
 }
+function getBouquetCount(type){
+ return Math.max(0,Number(game.bouquetInventory?.[type])||0);
+}
+function getTotalBouquets(){
+ return Object.keys(RECIPES).reduce((sum,type)=>sum+getBouquetCount(type),0);
+}
 function used(){
- return game.paper+game.bouquets+
+ return game.paper+getTotalBouquets()+
   Object.values(game.flowers).reduce((a,b)=>a+b,0);
 }
 function free(){return Math.max(0,game.warehouseCapacity-used())}
@@ -753,17 +760,21 @@ function updateProduction(){
   const job=game.production[i];
   if(Date.now()>=job.finishAt){
    if(free()>0){
-    game.bouquets++;game.totalBouquets++;
+    game.bouquetInventory[job.type]=(game.bouquetInventory[job.type]||0)+1;
+    game.totalBouquets++;
     game.production.splice(i,1);changed=true;
-    notify("花束制作完成，已放入仓库！");
+    notify(`${RECIPES[job.type].name}制作完成，已放入仓库！`);
    }
   }
  }
  if(changed)render();
 }
-function sellBouquet(){
- if(game.bouquets<=0){notify("目前没有可出售的花束");return}
- game.bouquets--;game.coins+=25;render();notify("花束售出，获得25金币！");
+function sellBouquet(type="simple"){
+ if(!RECIPES[type]||getBouquetCount(type)<=0){notify("没有这类花束可出售");return}
+ game.bouquetInventory[type]--;
+ const price=RECIPES[type].price;
+ game.coins+=price;render();
+ notify(`${RECIPES[type].name}售出，获得${price}金币！`);
 }
 function sellFlower(type){
  if(game.flowers[type]<=0){notify("没有可出售的花材");return}
@@ -771,14 +782,23 @@ function sellFlower(type){
 }
 function fulfillOrder(){
  const o=game.order;
- if(game.bouquets<o.amount){notify("花束数量不足，请先制作花束");return}
- game.bouquets-=o.amount;game.coins+=o.reward;game.reputation+=o.rep;
+ const available=getBouquetCount(o.recipe);
+ if(available<o.amount){
+  notify(`${RECIPES[o.recipe].name}库存不足：需要${o.amount}束，当前${available}束`);
+  return;
+ }
+ // 订单只能扣除指定种类的花束，其他花束库存完全不动。
+ game.bouquetInventory[o.recipe]-=o.amount;
+ game.coins+=o.reward;game.reputation+=o.rep;
  game.ordersCompleted++;
- if(game.ordersCompleted%3===0){game.dew++;notify("完成3个订单，额外获得1滴花露！")}
+ const earnedDew=game.ordersCompleted%3===0;
+ if(earnedDew)game.dew++;
  const types=Object.keys(RECIPES);
  const next=types[game.ordersCompleted%types.length];
  game.order={recipe:next,amount:1,reward:next==="simple"?35:75,rep:next==="simple"?5:12};
- render();notify("订单完成！金币和声望已到账");
+ render();
+ const rewardText=earnedDew?"；并触发三单奖励，额外获得花露×1":"";
+ notify(`订单完成！获得${o.reward}金币、${o.rep}声望${rewardText}`);
 }
 function upgradeWarehouse(){
  const cost=60*Math.pow(1.6,game.warehouseLevel-1);
@@ -821,14 +841,16 @@ function openPanel(name,arg){
    addRow(`${r.icon} ${r.name}`,`材料：${Object.entries(r.materials).map(([k,v])=>FLOWERS[k].name+"×"+v).join("、")} + 包装纸×${r.paper} · 售价 ${r.price} 金币`,`制作`,`makeBouquet('${key}')`)
   ).join("");
   html+=`<div class="modal-row"><div class="desc"><b>制作队列 ${game.production.length}/${game.workshopLevel+1}</b><small>${game.production.map(j=>RECIPES[j.type].name+" "+fmt(j.finishAt-Date.now())).join("；")||"暂无制作任务"}</small></div></div>`;
-  html+=addRow("出售花束",`当前库存 ${game.bouquets} 束 · 每束25金币`,"出售","sellBouquet()","gold");
+  html+=Object.entries(RECIPES).map(([key,r])=>
+   addRow(`出售${r.icon} ${r.name}`,`库存 ${getBouquetCount(key)} 束 · 售价 ${r.price} 金币/束`,"出售",`sellBouquet('${key}')`,"gold")
+  ).join("");
  }else if(name==="shop"){
   title.textContent="花材杂货铺";
   html=Object.entries(FLOWERS).map(([key,f])=>
    addRow(`${f.icon} ${f.name}种子`,`拥有 ${game.seeds[key]} 颗 · ${f.seedPrice} 金币`,"购买",`buySeed('${key}')`)
   ).join("");
   html+=addRow("🎀 包装纸",`拥有 ${game.paper} 张 · 5金币/张`,"购买","buyPaper()","gold");
-  html+=addRow("💧 花露",`当前 ${game.dew} 滴 · 完成订单可获得`,"了解","notify('完成订单，每3单可额外获得花露')`");
+  html+=addRow("💧 花露",`当前 ${game.dew} 滴 · 完成订单可获得`,"了解","showDewInfo()");
  }else if(name==="orders"){
   title.textContent="订单公告板";
   const o=game.order,r=RECIPES[o.recipe];
@@ -842,7 +864,9 @@ function openPanel(name,arg){
   html=Object.entries(FLOWERS).map(([key,f])=>
    `<div class="modal-row"><div class="desc"><b>${f.icon} ${f.name}</b><small>已拥有 ${game.flowers[key]} 份 · 售价 ${f.price} 金币</small></div><button class="action gold" onclick="sellFlower('${key}')">出售</button></div>`
   ).join("");
-  html+=addRow("💐 已制作花束",`累计制作 ${game.totalBouquets} 束 · 当前库存 ${game.bouquets} 束`,"出售","sellBouquet()");
+  html+=Object.entries(RECIPES).map(([key,r])=>
+   addRow(`${r.icon} ${r.name}`,`累计制作 ${game.totalBouquets} 束 · 当前该类库存 ${getBouquetCount(key)} 束`,"出售",`sellBouquet('${key}')`)
+  ).join("");
   html+=addRow("🌟 花艺等级",`${rank()} · 声望 ${game.reputation}`,"确定","notify('继续完成订单提升声望')");
  }else if(name==="facilities"){
   title.textContent="店铺设施";
@@ -890,8 +914,28 @@ function dailyReward(){
 }
 function saveAndNotify(){save();notify("存档成功！")}
 function resetGame(){
- if(!confirm("确定重新开始吗？当前进度将被清除。"))return;
- game=freshGame();save();closePanel();render();notify("新的花店经营开始啦！");
+ const title=document.getElementById("modalTitle");
+ const body=document.getElementById("modalBody");
+ title.textContent="确认重新开始？";
+ body.innerHTML=`<p style="line-height:1.7;text-align:center">重新开始会清除当前设备上的花店进度，包括金币、花材、花束和订单。<br><b>这个操作无法撤销。</b></p>
+  <div style="display:flex;gap:10px;margin-top:16px">
+   <button class="action" style="flex:1" onclick="openPanel('settings')">再想想</button>
+   <button class="action pink" style="flex:1" onclick="confirmResetGame()">确认重开</button>
+  </div>`;
+}
+function confirmResetGame(){
+ game=freshGame();
+ try{localStorage.removeItem(SAVE_KEY)}catch(e){}
+ save();closePanel();render();notify("新的花店经营开始啦！初始花露已到账");
+}
+function showDewInfo(){
+ const title=document.getElementById("modalTitle");
+ const body=document.getElementById("modalBody");
+ title.textContent="花露获取说明";
+ body.innerHTML=`<div style="font-size:38px;text-align:center">💧</div>
+  <p style="line-height:1.8">花露用于给生长中的花朵浇水。浇水后，当前剩余生长时间缩短约20%。</p>
+  <p style="line-height:1.8"><b>获取方式：</b>每成功交付3个订单，额外获得1滴花露。新开局会赠送1滴花露。</p>
+  <button class="action" style="width:100%;margin-top:10px" onclick="openPanel('shop')">返回商店</button>`;
 }
 
 let lastSecond=0;
