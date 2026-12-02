@@ -167,17 +167,21 @@ button{font:inherit;cursor:pointer}
 .plot-ready{background:#ffe38b;color:#754522}
 .plot.locked .plot-art{font-size:26px}
 .plot.locked .plot-name{font-size:11px}
+
+/* 修复：工作台卡片允许随副标题换行自动增高 */
 .work-card{
-  position:absolute;left:30%;right:35%;top:67%;height:55px;
+  position:absolute;left:30%;right:35%;top:67%;min-height:55px;height:auto;
   border:3px solid #b47b46;border-radius:16px;
   background:linear-gradient(110deg,#fff3d9,#f4d5a4);
   box-shadow:var(--shadow);z-index:7;
   display:flex;align-items:center;padding:5px 8px;gap:6px;
+  overflow:visible;
 }
-.work-icon{font-size:27px}
-.work-copy{flex:1;min-width:0}
-.work-copy b{font-size:12px;display:block}
-.work-copy small{font-size:10px}
+.work-icon{font-size:27px;flex:0 0 auto}
+.work-copy{flex:1;min-width:0;overflow:visible}
+.work-copy b{font-size:12px;display:block;line-height:1.25}
+.work-copy small{font-size:10px;display:block;line-height:1.4;white-space:normal;overflow-wrap:anywhere}
+.work-card button{flex:0 0 30px}
 .work-card button{
   border:0;border-radius:50%;width:30px;height:30px;
   background:#f4c35d;color:#865027;font-size:20px;font-weight:900;
@@ -551,7 +555,7 @@ const RECIPES={
 
 function freshGame(){
  return {
-  version:2,coins:60,dew:0,reputation:0,day:1,
+  version:3,coins:60,dew:1,reputation:0,day:1,
   seeds:{daisy:6,rose:0,tulip:0},
   flowers:{daisy:6,rose:0,tulip:0},
   paper:4,bouquets:0,
@@ -565,9 +569,23 @@ function freshGame(){
 function load(){
  try{
   const d=JSON.parse(localStorage.getItem(SAVE_KEY));
-  if(d&&d.version===2){
-   const base=freshGame();
+  const base=freshGame();
+
+  // 当前版本存档：正常读取，不重复发放新手花露。
+  if(d&&d.version===3){
    return {...base,...d,seeds:{...base.seeds,...d.seeds},flowers:{...base.flowers,...d.flowers}};
+  }
+
+  // 旧版 v2 存档迁移：至少补发 1 滴新手花露，已有花露则完整保留。
+  if(d&&d.version===2){
+   return {
+    ...base,
+    ...d,
+    version:3,
+    dew:Math.max(1,Number(d.dew)||0),
+    seeds:{...base.seeds,...d.seeds},
+    flowers:{...base.flowers,...d.flowers}
+   };
   }
  }catch(e){}
  return freshGame();
