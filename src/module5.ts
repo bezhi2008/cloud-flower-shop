@@ -696,7 +696,7 @@ export function putBouquetOnShelf(
     quality,
   );
 
-  if (!removed) {
+  if (!removed.success) {
     return {
       success: false,
       reason: "仓库扣除花束失败",
@@ -773,7 +773,7 @@ export function removeBouquetFromShelf(
     item.quality,
   );
 
-  if (!returned) {
+  if (!returned.success) {
     return {
       success: false,
       reason: "仓库空间不足，无法下架",
